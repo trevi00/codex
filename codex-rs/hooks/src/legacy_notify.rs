@@ -23,6 +23,11 @@ enum UserNotification {
         input_messages: Vec<String>,
         last_assistant_message: Option<String>,
     },
+    #[serde(rename_all = "kebab-case")]
+    McpElicitationRequest {
+        server_name: String,
+        request_mode: String,
+    },
 }
 
 pub fn legacy_notify_json(payload: &HookPayload) -> Result<String, serde_json::Error> {
@@ -35,6 +40,12 @@ pub fn legacy_notify_json(payload: &HookPayload) -> Result<String, serde_json::E
                 client: payload.client.clone(),
                 input_messages: event.input_messages.clone(),
                 last_assistant_message: event.last_assistant_message.clone(),
+            })
+        }
+        HookEvent::McpElicitationRequest { event } => {
+            serde_json::to_string(&UserNotification::McpElicitationRequest {
+                server_name: event.server_name.clone(),
+                request_mode: event.request_mode.clone(),
             })
         }
     }
@@ -81,6 +92,7 @@ mod tests {
 
     use super::*;
     use crate::HookEventAfterAgent;
+    use crate::HookEventMcpElicitationRequest;
 
     fn expected_notification_json() -> Value {
         let cwd = test_path_buf("/Users/example/project");
@@ -140,6 +152,42 @@ mod tests {
         let serialized = legacy_notify_json(&payload)?;
         let actual: Value = serde_json::from_str(&serialized)?;
         assert_eq!(actual, expected_notification_json());
+
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_elicitation_notification_contains_only_safe_routing_metadata() -> Result<()> {
+        let payload = HookPayload {
+            session_id: ThreadId::new(),
+            cwd: test_path_buf("/Users/example/private-project").abs(),
+            client: Some("codex-tui".to_string()),
+            triggered_at: chrono::Utc::now(),
+            hook_event: HookEvent::McpElicitationRequest {
+                event: HookEventMcpElicitationRequest {
+                    server_name: "github".to_string(),
+                    request_mode: "form".to_string(),
+                },
+            },
+        };
+
+        let serialized = legacy_notify_json(&payload)?;
+        let actual: Value = serde_json::from_str(&serialized)?;
+        assert_eq!(
+            actual,
+            json!({
+                "type": "mcp-elicitation-request",
+                "server-name": "github",
+                "request-mode": "form",
+            })
+        );
+        assert!(!serialized.contains("private-project"));
+        assert!(!serialized.contains(&payload.session_id.to_string()));
+        assert!(!serialized.contains("codex-tui"));
+        assert!(!serialized.contains("message"));
+        assert!(!serialized.contains("requested-schema"));
+        assert!(!serialized.contains("url"));
+        assert!(!serialized.contains("request-id"));
 
         Ok(())
     }

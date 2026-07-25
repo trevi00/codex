@@ -70,6 +70,7 @@ pub(crate) struct PreCompactOutput {
 #[derive(Debug, Clone)]
 pub(crate) struct StatelessHookOutput {
     pub universal: UniversalOutput,
+    pub additional_context: Option<String>,
     pub invalid_reason: Option<String>,
 }
 
@@ -252,6 +253,9 @@ pub(crate) fn parse_post_compact(stdout: &str) -> Option<StatelessHookOutput> {
     let universal = UniversalOutput::from(wire.universal);
     Some(StatelessHookOutput {
         universal,
+        additional_context: wire
+            .hook_specific_output
+            .and_then(|output| output.additional_context),
         invalid_reason: None,
     })
 }

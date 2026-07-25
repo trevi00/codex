@@ -344,6 +344,18 @@ impl Session {
                 codex_protocol::mcp::RequestId::Integer(value)
             }
         };
+        let request_mode = match &request {
+            ElicitationRequest::Form { .. } => "form",
+            ElicitationRequest::OpenAiForm { .. } => "openai/form",
+            ElicitationRequest::Url { .. } => "url",
+        };
+        crate::hook_runtime::run_legacy_mcp_elicitation_request_hook(
+            self,
+            turn_context,
+            &server_name,
+            request_mode,
+        )
+        .await;
         let event = EventMsg::ElicitationRequest(ElicitationRequestEvent {
             turn_id: Some(turn_context.sub_id.clone()),
             server_name,

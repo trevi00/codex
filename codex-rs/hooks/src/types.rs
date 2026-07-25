@@ -80,6 +80,13 @@ pub struct HookEventAfterAgent {
     pub last_assistant_message: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct HookEventMcpElicitationRequest {
+    pub server_name: String,
+    pub request_mode: String,
+}
+
 fn serialize_triggered_at<S>(value: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: Serializer,
@@ -93,6 +100,10 @@ pub enum HookEvent {
     AfterAgent {
         #[serde(flatten)]
         event: HookEventAfterAgent,
+    },
+    McpElicitationRequest {
+        #[serde(flatten)]
+        event: HookEventMcpElicitationRequest,
     },
 }
 

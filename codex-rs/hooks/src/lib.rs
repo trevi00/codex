@@ -80,6 +80,7 @@ pub use schema::write_schema_fixtures;
 pub use types::Hook;
 pub use types::HookEvent;
 pub use types::HookEventAfterAgent;
+pub use types::HookEventMcpElicitationRequest;
 pub use types::HookPayload;
 pub use types::HookResponse;
 pub use types::HookResult;

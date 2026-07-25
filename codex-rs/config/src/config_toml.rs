@@ -211,7 +211,8 @@ pub struct ConfigToml {
     #[serde(default)]
     pub permissions: Option<PermissionsToml>,
 
-    /// Optional external command to spawn for end-user notifications.
+    /// Optional external command to spawn for supported end-user notifications,
+    /// including completed turns and MCP server elicitation requests.
     #[serde(default)]
     pub notify: Option<Vec<String>>,
 

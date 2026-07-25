@@ -27,6 +27,7 @@ const IMAGE_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABC
 const SUMMARY: &str = "REMOTE_COMPACTION_PARITY_ENCRYPTED_SUMMARY";
 const DUMMY_FUNCTION_NAME: &str = "test_tool";
 const USER_INSTRUCTIONS: &str = "PARITY_USER_INSTRUCTIONS";
+const POST_COMPACT_CONTEXT: &str = "PARITY_POST_COMPACT_CONTEXT";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Mode {
@@ -182,6 +183,7 @@ async fn remote_compaction_parity_manual_hooks() -> Result<()> {
     let legacy = run_manual_hook_session(Mode::Legacy).await?;
     let v2 = run_manual_hook_session(Mode::V2).await?;
     assert_json_eq("manual compact hook payload parity mismatch", &legacy, &v2);
+    assert!(value_contains_text(&legacy, POST_COMPACT_CONTEXT));
     Ok(())
 }
 
@@ -192,6 +194,10 @@ async fn remote_compaction_parity_pre_turn_auto() -> Result<()> {
     let legacy = run_pre_turn_auto_session(Mode::Legacy).await?;
     let v2 = run_pre_turn_auto_session(Mode::V2).await?;
     assert_capture_eq("pre-turn auto", &legacy, &v2);
+    assert!(value_contains_text(
+        &legacy.follow_up_body,
+        POST_COMPACT_CONTEXT
+    ));
     Ok(())
 }
 
@@ -202,6 +208,10 @@ async fn remote_compaction_parity_mid_turn_auto() -> Result<()> {
     let legacy = run_mid_turn_auto_session(Mode::Legacy).await?;
     let v2 = run_mid_turn_auto_session(Mode::V2).await?;
     assert_capture_eq("mid-turn auto", &legacy, &v2);
+    assert!(value_contains_text(
+        &legacy.follow_up_body,
+        POST_COMPACT_CONTEXT
+    ));
     Ok(())
 }
 
@@ -445,21 +455,25 @@ async fn run_mid_turn_auto_session(mode: Mode) -> Result<Capture> {
 
 async fn run_manual_hook_session(mode: Mode) -> Result<Value> {
     let response_bodies = match mode {
-        Mode::Legacy => vec![responses::sse(vec![
-            responses::ev_assistant_message("hook-first-message", "HOOK_FIRST_REPLY"),
-            responses::ev_completed("hook-first-response"),
-        ])],
+        Mode::Legacy => vec![
+            responses::sse(vec![
+                responses::ev_assistant_message("hook-first-message", "HOOK_FIRST_REPLY"),
+                responses::ev_completed("hook-first-response"),
+            ]),
+            after_compact_response_body("manual_hooks"),
+        ],
         Mode::V2 => vec![
             responses::sse(vec![
                 responses::ev_assistant_message("hook-first-message", "HOOK_FIRST_REPLY"),
                 responses::ev_completed("hook-first-response"),
             ]),
             compaction_v2_response_body(),
+            after_compact_response_body("manual_hooks"),
         ],
     };
     let harness = build_harness(mode, RunSettings::default(), /*hooks*/ true).await?;
     let codex = harness.test().codex.clone();
-    responses::mount_sse_sequence(harness.server(), response_bodies).await;
+    let responses_mock = responses::mount_sse_sequence(harness.server(), response_bodies).await;
     let compact_mock = mount_legacy_compact_if_needed(&harness, mode).await;
 
     submit_user_input(
@@ -472,6 +486,14 @@ async fn run_manual_hook_session(mode: Mode) -> Result<Value> {
     .await?;
     codex.submit(Op::Compact).await?;
     wait_for_turn_complete(&codex).await;
+    submit_user_input(
+        &codex,
+        vec![UserInput::Text {
+            text: "manual_hooks_after".to_string(),
+            text_elements: Vec::new(),
+        }],
+    )
+    .await?;
 
     if let Some(compact_mock) = compact_mock {
         assert_eq!(compact_mock.requests().len(), 1);
@@ -480,20 +502,22 @@ async fn run_manual_hook_session(mode: Mode) -> Result<Value> {
     let home = harness.test().codex_home_path();
     let pre = hook_log_view(&home.join("pre_compact_manual_log.jsonl"))?;
     let post = hook_log_view(&home.join("post_compact_manual_log.jsonl"))?;
+    let follow_up = follow_up_request_view(
+        &responses_mock
+            .requests()
+            .last()
+            .expect("manual hook follow-up request")
+            .body_json(),
+    );
     Ok(json!({
         "pre": pre,
         "post": post,
+        "follow_up": follow_up,
     }))
 }
 
 async fn build_auto_harness(mode: Mode) -> Result<TestCodexHarness> {
-    build_harness_inner(
-        mode,
-        RunSettings::default(),
-        /*hooks*/ false,
-        Some(200),
-    )
-    .await
+    build_harness_inner(mode, RunSettings::default(), /*hooks*/ true, Some(200)).await
 }
 
 async fn build_harness(mode: Mode, settings: RunSettings, hooks: bool) -> Result<TestCodexHarness> {
@@ -808,21 +832,21 @@ fn write_manual_compact_hooks(home: &Path) {
         &home.join("pre_compact_manual.py"),
         &home.join("pre_compact_manual_log.jsonl"),
     );
-    write_hook_script(
+    write_post_hook_script(
         &home.join("post_compact_manual.py"),
         &home.join("post_compact_manual_log.jsonl"),
     );
     let hooks = json!({
         "hooks": {
             "PreCompact": [{
-                "matcher": "manual",
+                "matcher": "manual|auto",
                 "hooks": [{
                     "type": "command",
                     "command": python_hook_command(&home.join("pre_compact_manual.py")),
                 }]
             }],
             "PostCompact": [{
-                "matcher": "manual",
+                "matcher": "manual|auto",
                 "hooks": [{
                     "type": "command",
                     "command": python_hook_command(&home.join("post_compact_manual.py")),
@@ -846,6 +870,28 @@ with Path(r"{log_path}").open("a", encoding="utf-8") as handle:
         log_path = log_path.display(),
     );
     fs::write(script_path, script).expect("write compact hook script");
+}
+
+fn write_post_hook_script(script_path: &Path, log_path: &Path) {
+    let script = format!(
+        r#"import json
+from pathlib import Path
+import sys
+
+payload = json.load(sys.stdin)
+with Path(r"{log_path}").open("a", encoding="utf-8") as handle:
+    handle.write(json.dumps(payload, sort_keys=True) + "\n")
+print(json.dumps({{"hookSpecificOutput": {{"hookEventName": "PostCompact", "additionalContext": "{POST_COMPACT_CONTEXT}"}}}}))
+"#,
+        log_path = log_path.display(),
+    );
+    fs::write(script_path, script).expect("write post compact hook script");
+}
+
+fn value_contains_text(value: &Value, text: &str) -> bool {
+    serde_json::to_string(value)
+        .expect("serialize request body")
+        .contains(text)
 }
 
 fn python_hook_command(script_path: &Path) -> String {

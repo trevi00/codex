@@ -1,4 +1,8 @@
 use super::ContextualUserFragment;
+use codex_utils_output_truncation::TruncationPolicy;
+use codex_utils_output_truncation::truncate_text;
+
+const HOOK_ADDITIONAL_CONTEXT_TRUNCATION_TOKENS: usize = 9_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct HookAdditionalContext {
@@ -7,7 +11,13 @@ pub(crate) struct HookAdditionalContext {
 
 impl HookAdditionalContext {
     pub(crate) fn new(text: impl Into<String>) -> Self {
-        Self { text: text.into() }
+        let text = text.into();
+        Self {
+            text: truncate_text(
+                &text,
+                TruncationPolicy::Tokens(HOOK_ADDITIONAL_CONTEXT_TRUNCATION_TOKENS),
+            ),
+        }
     }
 }
 
@@ -28,3 +38,7 @@ impl ContextualUserFragment for HookAdditionalContext {
         self.text.clone()
     }
 }
+
+#[cfg(test)]
+#[path = "hook_additional_context_tests.rs"]
+mod tests;

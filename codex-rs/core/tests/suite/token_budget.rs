@@ -29,6 +29,7 @@ use core_test_support::responses::ev_function_call;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::ev_shell_command_call;
 use core_test_support::responses::mount_compact_json_once;
+use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
@@ -117,7 +118,12 @@ fn write_token_budget_compact_hooks(home: &Path) {
     let script_path = home.join("token_budget_compact_hook.py");
     std::fs::write(
         &script_path,
-        "import json\nimport sys\njson.load(sys.stdin)\n",
+        r#"import json
+import sys
+payload = json.load(sys.stdin)
+if payload["hook_event_name"] == "PostCompact":
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostCompact", "additionalContext": "TOKEN_BUDGET_POST_COMPACT_CONTEXT"}}))
+"#,
     )
     .expect("write compact hook script");
     let hooks = json!({
@@ -736,6 +742,14 @@ async fn token_budget_compaction_runs_compact_hooks() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
+    let responses = mount_sse_once(
+        &server,
+        sse(vec![
+            ev_response_created("post-compact"),
+            ev_completed("post-compact"),
+        ]),
+    )
+    .await;
     let test = test_codex()
         .with_pre_build_hook(write_token_budget_compact_hooks)
         .with_config(|config| {
@@ -776,6 +790,13 @@ async fn token_budget_compaction_runs_compact_hooks() -> Result<()> {
         matches!(event, EventMsg::TurnComplete(_))
     })
     .await;
+
+    test.submit_turn("after token budget compact").await?;
+    assert!(
+        responses
+            .single_request()
+            .body_contains_text("TOKEN_BUDGET_POST_COMPACT_CONTEXT")
+    );
 
     Ok(())
 }

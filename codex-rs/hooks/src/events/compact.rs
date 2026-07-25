@@ -46,6 +46,7 @@ pub struct StatelessHookOutcome {
     pub hook_events: Vec<HookCompletedEvent>,
     pub should_stop: bool,
     pub stop_reason: Option<String>,
+    pub additional_contexts: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -166,6 +167,7 @@ pub(crate) async fn run_post(
             hook_events: Vec::new(),
             should_stop: false,
             stop_reason: None,
+            additional_contexts: Vec::new(),
         };
     }
 
@@ -180,6 +182,7 @@ pub(crate) async fn run_post(
                 ),
                 should_stop: false,
                 stop_reason: None,
+                additional_contexts: Vec::new(),
             };
         }
     };
@@ -197,10 +200,16 @@ pub(crate) async fn run_post(
     let stop_reason = results
         .iter()
         .find_map(|result| result.data.stop_reason.clone());
+    let additional_contexts = common::flatten_additional_contexts(
+        results
+            .iter()
+            .map(|result| result.data.additional_contexts_for_model.as_slice()),
+    );
     StatelessHookOutcome {
         hook_events: results.into_iter().map(|result| result.completed).collect(),
         should_stop,
         stop_reason,
+        additional_contexts,
     }
 }
 
@@ -223,6 +232,7 @@ fn post_command_input_json(request: &PostCompactRequest) -> Result<String, serde
 struct CompactHandlerData {
     should_stop: bool,
     stop_reason: Option<String>,
+    additional_contexts_for_model: Vec<String>,
 }
 
 fn parse_pre_completed(
@@ -307,6 +317,7 @@ fn parse_pre_completed(
         data: CompactHandlerData {
             should_stop,
             stop_reason,
+            additional_contexts_for_model: Vec::new(),
         },
         completion_order: 0,
     }
@@ -337,6 +348,7 @@ fn parse_completed(
     let mut status = HookRunStatus::Completed;
     let mut should_stop = false;
     let mut stop_reason = None;
+    let mut additional_contexts_for_model = Vec::new();
 
     match run_result.error.as_deref() {
         Some(error) => {
@@ -356,6 +368,15 @@ fn parse_completed(
                             kind: HookOutputEntryKind::Warning,
                             text: system_message,
                         });
+                    }
+                    if parsed.invalid_reason.is_none()
+                        && let Some(additional_context) = parsed.additional_context
+                    {
+                        common::append_additional_context(
+                            &mut entries,
+                            &mut additional_contexts_for_model,
+                            additional_context,
+                        );
                     }
                     let _ = parsed.universal.suppress_output;
                     if !parsed.universal.continue_processing {
@@ -410,6 +431,7 @@ fn parse_completed(
         data: CompactHandlerData {
             should_stop,
             stop_reason,
+            additional_contexts_for_model,
         },
         completion_order: 0,
     }
@@ -539,6 +561,32 @@ mod tests {
             vec![HookOutputEntry {
                 kind: HookOutputEntryKind::Stop,
                 text: "pause after compact".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn post_compact_collects_hook_specific_additional_context() {
+        let parsed = parse_post_completed(
+            &handler(HookEventName::PostCompact),
+            run_result(
+                Some(0),
+                r#"{"hookSpecificOutput":{"hookEventName":"PostCompact","additionalContext":"remember the compacted invariant"}}"#,
+                "",
+            ),
+            Some("turn-1".to_string()),
+        );
+
+        assert_eq!(parsed.completed.run.status, HookRunStatus::Completed);
+        assert_eq!(
+            parsed.data.additional_contexts_for_model,
+            vec!["remember the compacted invariant".to_string()]
+        );
+        assert_eq!(
+            parsed.completed.run.entries,
+            vec![HookOutputEntry {
+                kind: HookOutputEntryKind::Context,
+                text: "remember the compacted invariant".to_string(),
             }]
         );
     }

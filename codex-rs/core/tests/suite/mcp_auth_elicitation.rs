@@ -14,6 +14,7 @@ use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::apps_test_server::SEARCH_CALENDAR_CREATE_TOOL;
 use core_test_support::apps_test_server::SEARCH_CALENDAR_NAMESPACE;
 use core_test_support::apps_test_server::search_capable_apps_builder;
+use core_test_support::fs_wait;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call_with_namespace;
@@ -26,6 +27,8 @@ use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
+use std::time::Duration;
+use tempfile::TempDir;
 use wiremock::Mock;
 use wiremock::Request;
 use wiremock::Respond;
@@ -71,7 +74,7 @@ impl Respond for AuthFailureResponder {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn codex_apps_auth_failure_requests_elicitation_by_default() -> Result<()> {
+async fn codex_apps_auth_elicitation_survives_nonzero_notify_exit() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
@@ -116,8 +119,24 @@ async fn codex_apps_auth_failure_requests_elicitation_by_default() -> Result<()>
     )
     .await;
 
+    let notify_dir = TempDir::new()?;
+    let notify_file = notify_dir.path().join("mcp_elicitation_notify.json");
+    let notify_script = notify_dir.path().join("notify.py");
+    std::fs::write(
+        &notify_script,
+        // The legacy notify seam is detached. A nonzero child exit must not block the native
+        // elicitation event, and the file still lets this test verify the exact payload.
+        "from pathlib import Path\nimport sys\nPath(sys.argv[1]).write_text(sys.argv[-1], encoding='utf-8')\nsys.exit(1)\n",
+    )?;
+    let notify_argv = vec![
+        if cfg!(windows) { "python" } else { "python3" }.to_string(),
+        notify_script.display().to_string(),
+        notify_file.display().to_string(),
+    ];
+
     let mut builder =
-        search_capable_apps_builder(apps_server.chatgpt_base_url).with_config(|config| {
+        search_capable_apps_builder(apps_server.chatgpt_base_url).with_config(move |config| {
+            config.notify = Some(notify_argv.clone());
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
             let user_config_path = config.codex_home.join("config.toml").abs();
             let user_config = toml::from_str(
@@ -161,6 +180,18 @@ default_tools_approval_mode = "auto"
     assert_eq!(
         request.id,
         codex_protocol::mcp::RequestId::String(format!("codex_apps_auth_{call_id}"))
+    );
+
+    fs_wait::wait_for_path_exists(&notify_file, Duration::from_secs(5)).await?;
+    let notify_payload: Value =
+        serde_json::from_str(&tokio::fs::read_to_string(&notify_file).await?)?;
+    assert_eq!(
+        notify_payload,
+        json!({
+            "type": "mcp-elicitation-request",
+            "server-name": CODEX_APPS_MCP_SERVER_NAME,
+            "request-mode": "url",
+        })
     );
     assert_eq!(
         request.request,

@@ -452,12 +452,52 @@ pub(crate) async fn run_post_compact_hooks(
     let preview_runs = sess.hooks().preview_post_compact(&request);
     emit_hook_started_events(sess, turn_context, preview_runs).await;
 
-    let outcome = sess.hooks().run_post_compact(request).await;
-    emit_hook_completed_events(sess, turn_context, outcome.hook_events).await;
+    let mut outcome = sess.hooks().run_post_compact(request).await;
+    emit_hook_completed_events(sess, turn_context, std::mem::take(&mut outcome.hook_events)).await;
     if outcome.should_stop {
         PostCompactHookOutcome::Stopped
     } else {
+        record_additional_contexts(sess, turn_context, outcome.additional_contexts).await;
         PostCompactHookOutcome::Continue
+    }
+}
+
+#[instrument(level = "trace", skip_all)]
+pub(crate) async fn run_legacy_mcp_elicitation_request_hook(
+    sess: &Session,
+    turn_context: &TurnContext,
+    server_name: &str,
+    request_mode: &str,
+) {
+    let server_name: String = server_name.chars().take(256).collect();
+    for hook_outcome in sess
+        .hooks()
+        .dispatch(codex_hooks::HookPayload {
+            session_id: sess.session_id().into(),
+            #[allow(deprecated)]
+            cwd: turn_context.cwd.clone(),
+            client: turn_context.app_server_client_name.clone(),
+            triggered_at: chrono::Utc::now(),
+            hook_event: codex_hooks::HookEvent::McpElicitationRequest {
+                event: codex_hooks::HookEventMcpElicitationRequest {
+                    server_name,
+                    request_mode: request_mode.to_string(),
+                },
+            },
+        })
+        .await
+    {
+        let error = match hook_outcome.result {
+            codex_hooks::HookResult::Success => continue,
+            codex_hooks::HookResult::FailedContinue(error)
+            | codex_hooks::HookResult::FailedAbort(error) => error,
+        };
+        tracing::warn!(
+            turn_id = %turn_context.sub_id,
+            hook_name = %hook_outcome.hook_name,
+            error = %error,
+            "MCP elicitation notification hook failed; continuing"
+        );
     }
 }
 

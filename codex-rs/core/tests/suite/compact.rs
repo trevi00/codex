@@ -90,6 +90,7 @@ const GLOBAL_AGENTS_OVERRIDE_FILENAME: &str = "AGENTS.override.md";
 const NEW_GLOBAL_INSTRUCTIONS: &str = "new global instructions";
 const OLD_GLOBAL_INSTRUCTIONS: &str = "old global instructions";
 const REMOTE_V2_SUMMARY: &str = "global-instructions-remote-v2-summary";
+const LOCAL_POST_COMPACT_CONTEXT: &str = "LOCAL_POST_COMPACT_CONTEXT";
 
 pub(super) const COMPACT_WARNING_MESSAGE: &str = "Heads up: Long threads and multiple compactions can cause the model to be less accurate. Start a new thread when possible to keep threads small and targeted.";
 
@@ -238,6 +239,7 @@ import sys
 payload = json.load(sys.stdin)
 with Path(r"{manual_post_log_path}").open("a", encoding="utf-8") as handle:
     handle.write(json.dumps(payload) + "\n")
+print(json.dumps({{"hookSpecificOutput": {{"hookEventName": "PostCompact", "additionalContext": "{LOCAL_POST_COMPACT_CONTEXT}"}}}}))
 "#,
         manual_post_log_path = manual_post_log_path.display(),
     );
@@ -781,7 +783,11 @@ async fn compact_hooks_respect_matchers_and_post_runs_after_compaction() {
         ev_assistant_message("m1", SUMMARY_TEXT),
         ev_completed_with_tokens("r1", /*total_tokens*/ 100),
     ]);
-    let request_log = mount_sse_sequence(&server, vec![first_turn, compact_turn]).await;
+    let follow_up = sse(vec![
+        ev_assistant_message("m2", "follow-up complete"),
+        ev_completed("r2"),
+    ]);
+    let request_log = mount_sse_sequence(&server, vec![first_turn, compact_turn, follow_up]).await;
 
     let model_provider = non_openai_model_provider(&server);
     let mut builder = test_codex()
@@ -813,7 +819,27 @@ async fn compact_hooks_respect_matchers_and_post_runs_after_compaction() {
     wait_for_event(&codex, |ev| matches!(ev, EventMsg::Warning(_))).await;
     wait_for_event(&codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
 
-    assert_eq!(request_log.requests().len(), 2);
+    codex
+        .submit(Op::UserInput {
+            items: vec![UserInput::Text {
+                text: "after matched compact".to_string(),
+                text_elements: Vec::new(),
+            }],
+            final_output_json_schema: None,
+            responsesapi_client_metadata: None,
+            additional_context: Default::default(),
+            thread_settings: Default::default(),
+        })
+        .await
+        .expect("submit post-compact turn");
+    wait_for_event(&codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
+
+    let requests = request_log.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(body_contains_text(
+        &requests[2].body_json().to_string(),
+        LOCAL_POST_COMPACT_CONTEXT,
+    ));
     assert!(
         !test
             .codex_home_path()

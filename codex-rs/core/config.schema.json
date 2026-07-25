@@ -5394,7 +5394,7 @@
     },
     "notify": {
       "default": null,
-      "description": "Optional external command to spawn for end-user notifications.",
+      "description": "Optional external command to spawn for supported end-user notifications, including completed turns and MCP server elicitation requests.",
       "items": {
         "type": "string"
       },
